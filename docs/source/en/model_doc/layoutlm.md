@@ -25,19 +25,18 @@ You can find all the original LayoutLM checkpoints under the [LayoutLM](https://
 > [!TIP]
 > Click on the LayoutLM models in the right sidebar for more examples of how to apply LayoutLM to different vision and language tasks.
 
-The example below demonstrates question answering with the [`AutoModel`] class.
+The example below uses [`AutoProcessor`] to align words and bounding boxes for document question answering.
 
 <hfoptions id="usage">
 <hfoption id="AutoModel">
 
 ```python
-import torch
 from datasets import load_dataset
 
-from transformers import AutoTokenizer, LayoutLMForQuestionAnswering
+from transformers import AutoProcessor, LayoutLMForQuestionAnswering
 
 
-tokenizer = AutoTokenizer.from_pretrained("impira/layoutlm-document-qa", add_prefix_space=True)
+processor = AutoProcessor.from_pretrained("impira/layoutlm-document-qa", add_prefix_space=True)
 model = LayoutLMForQuestionAnswering.from_pretrained("impira/layoutlm-document-qa", device_map="auto")
 
 dataset = load_dataset("nielsr/funsd", split="train")
@@ -46,29 +45,11 @@ question = "what's his name?"
 words = example["words"]
 boxes = example["bboxes"]
 
-encoding = tokenizer(
-    question.split(),
-    words,
-    is_split_into_words=True,
-    return_token_type_ids=True,
-    return_tensors="pt"
-)
-bbox = []
-for i, s, w in zip(encoding.input_ids[0], encoding.sequence_ids(0), encoding.word_ids(0)):
-    if s == 1:
-        bbox.append(boxes[w])
-    elif i == tokenizer.sep_token_id:
-        bbox.append([1000] * 4)
-    else:
-        bbox.append([0] * 4)
-encoding["bbox"] = torch.tensor([bbox])
-
-word_ids = encoding.word_ids(0)
+encoding = processor(text=question, text_pair=words, boxes=boxes, return_tensors="pt").to(model.device)
+word_ids = encoding.word_ids()
 outputs = model(**encoding)
-loss = outputs.loss
-start_scores = outputs.start_logits
-end_scores = outputs.end_logits
-start, end = word_ids[start_scores.argmax(-1)], word_ids[end_scores.argmax(-1)]
+start = word_ids[outputs.start_logits.argmax().item()]
+end = word_ids[outputs.end_logits.argmax().item()]
 print(" ".join(words[start : end + 1]))
 ```
 
@@ -77,7 +58,7 @@ print(" ".join(words[start : end + 1]))
 
 ## Notes
 
-- The original LayoutLM was not designed with a unified processing workflow. Instead, it expects preprocessed text (`words`) and bounding boxes (`boxes`) from an external OCR engine (like [Pytesseract](https://pypi.org/project/pytesseract/)) and provide them as additional inputs to the tokenizer.
+- To read a document image directly, install Tesseract and `pytesseract`, then call `processor(images=image, text=question, return_tensors="pt")`. For token classification, pass pre-extracted words, normalized boxes and word labels with `processor(text=words, boxes=boxes, word_labels=labels)`.
 
 - The [`~LayoutLMModel.forward`] method expects the input `bbox` (bounding boxes of the input tokens). Each bounding box should be in the format `(x0, y0, x1, y1)`.  `(x0, y0)` corresponds to the upper left corner of the bounding box and `(x1, y1)` corresponds to the lower right corner. The bounding boxes need to be normalized on a 0-1000 scale as shown below.
 
@@ -118,9 +99,9 @@ A list of official Hugging Face and community (indicated by 🌎) resources to h
 
 [[autodoc]] LayoutLMConfig
 
-## LayoutLMTokenizer
+## LayoutLMProcessor
 
-[[autodoc]] LayoutLMTokenizer
+[[autodoc]] LayoutLMProcessor
     - __call__
 
 ## LayoutLMModel
