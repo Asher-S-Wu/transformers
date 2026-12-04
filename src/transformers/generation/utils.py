@@ -37,7 +37,7 @@ from ..cache_utils import (
     StaticCache,
     StaticCompressedLayer,
 )
-from ..configuration_utils import get_head_shapes
+from ..configuration_utils import PreTrainedConfig, get_head_shapes
 from ..distributed.fsdp import is_fsdp_managed_module
 from ..distributed.tensor_parallel import get_kv_heads_per_rank
 from ..distributed.utils import _get_torch_distributed_world_size
@@ -2192,6 +2192,12 @@ class GenerationMixin(ContinuousMixin):
                 return None
         return num_heads, head_dim
 
+    def _get_cross_attention_cache_config(self: "GenerativePreTrainedModel") -> PreTrainedConfig:
+        # Cross-attention keys and values span the encoder sequence even when decoder self-attention is local.
+        config = copy.copy(self.config.get_text_config(decoder=True))
+        config.layer_types = ["full_attention"] * config.num_hidden_layers
+        return config
+
     def _prepare_static_cache(
         self: "GenerativePreTrainedModel",
         cache_implementation: str,
@@ -2217,7 +2223,7 @@ class GenerationMixin(ContinuousMixin):
         cache = StaticCache(**self_attention_cache_kwargs)
         if self.config.is_encoder_decoder:
             cross_attention_cache_kwargs = {
-                "config": self.config.get_text_config(decoder=True),
+                "config": self._get_cross_attention_cache_config(),
                 "max_cache_len": model_kwargs["encoder_outputs"][0].shape[1],
                 "offloading": offload_cache,
             }
@@ -2355,6 +2361,7 @@ class GenerationMixin(ContinuousMixin):
             and "cache" in model_kwargs
             and not isinstance(model_kwargs["cache"], EncoderDecoderCache)
         ):
+            dynamic_cache_kwargs["config"] = self._get_cross_attention_cache_config()
             model_kwargs["cache"] = EncoderDecoderCache(
                 model_kwargs["cache"],  # self-attention cache
                 DynamicCache(**dynamic_cache_kwargs),  # cross-attention cache

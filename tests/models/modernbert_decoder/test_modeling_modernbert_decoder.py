@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import tempfile
 import unittest
 
 from transformers import AutoTokenizer, is_torch_available
@@ -26,9 +27,13 @@ if is_torch_available():
     import torch
 
     from transformers import (
+        EncoderDecoderModel,
+        ModernBertConfig,
+        ModernBertDecoderConfig,
         ModernBertDecoderForCausalLM,
         ModernBertDecoderForSequenceClassification,
         ModernBertDecoderModel,
+        ModernBertModel,
     )
 
 
@@ -40,6 +45,64 @@ class ModernBertDecoderModelTester(CausalLMModelTester):
 @require_torch
 class ModernBertDecoderModelTest(CausalLMModelTest, unittest.TestCase):
     model_tester_class = ModernBertDecoderModelTester
+
+    def test_encoder_decoder_cross_attention(self):
+        config_kwargs = {
+            "vocab_size": 32,
+            "hidden_size": 16,
+            "intermediate_size": 24,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 2,
+            "pad_token_id": 0,
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+            "cls_token_id": 1,
+            "sep_token_id": 2,
+            "local_attention": 4,
+        }
+        # Enable cross-attention through the public factory when loading a causal checkpoint.
+        with tempfile.TemporaryDirectory() as encoder_dir, tempfile.TemporaryDirectory() as decoder_dir:
+            ModernBertModel(ModernBertConfig(**config_kwargs)).save_pretrained(encoder_dir)
+            ModernBertDecoderForCausalLM(ModernBertDecoderConfig(**config_kwargs)).save_pretrained(decoder_dir)
+            model = EncoderDecoderModel.from_encoder_decoder_pretrained(
+                encoder_dir,
+                decoder_dir,
+                decoder_attn_implementation="eager",
+                encoder_attn_implementation="eager",
+                pad_token_id=0,
+            ).eval()
+
+        model.config.decoder_start_token_id = 1
+        model.generation_config.decoder_start_token_id = 1
+        inputs = torch.tensor([[3, 4, 5, 6, 7, 0]])
+        mask = inputs.ne(0)
+        labels = torch.tensor([[8, 9, 10]])
+        outputs = model(input_ids=inputs, attention_mask=mask, labels=labels, decoder_output_attentions=True)
+        outputs.loss.backward()
+        self.assertGreater(model.encoder.get_input_embeddings().weight.grad.abs().sum().item(), 0)
+        self.assertEqual(len(outputs.cross_attentions), config_kwargs["num_hidden_layers"])
+        for attention in outputs.cross_attentions:
+            self.assertEqual(attention.shape, (1, 2, 3, 6))
+            self.assertEqual(torch.count_nonzero(attention[..., -1]).item(), 0)
+
+        # Every decoder layer must retain the entire source, including those using a local target window.
+        with torch.no_grad():
+            generation_kwargs = {
+                "attention_mask": mask,
+                "max_new_tokens": 4,
+                "min_new_tokens": 4,
+                "do_sample": False,
+                "return_dict_in_generate": True,
+                "output_logits": True,
+            }
+            no_cache = model.generate(inputs, use_cache=False, **generation_kwargs)
+            for cache_implementation in ("dynamic", "static"):
+                with self.subTest(cache_implementation=cache_implementation):
+                    cached = model.generate(inputs, cache_implementation=cache_implementation, **generation_kwargs)
+                    for expected, actual in zip(no_cache.logits, cached.logits):
+                        torch.testing.assert_close(expected, actual)
+                    for layer in cached.cache.cross_attention_cache.layers:
+                        self.assertEqual(layer.keys.shape[-2], inputs.size(1))
 
 
 @slow

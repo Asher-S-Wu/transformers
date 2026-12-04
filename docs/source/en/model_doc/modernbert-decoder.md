@@ -154,6 +154,22 @@ print(f"Generated text: {generated_text}")
 </hfoption>
 </hfoptions>
 
+## Encoder-decoder training
+
+Use a pretrained ModernBERT encoder and ModernBERT Decoder together with [`EncoderDecoderModel`].
+The factory enables `add_cross_attention` on the decoder and initializes the new cross-attention
+weights. Fine-tune the combined model on paired source and target texts before generating predictions.
+
+```python
+from transformers import EncoderDecoderModel
+
+model = EncoderDecoderModel.from_encoder_decoder_pretrained(
+    "jhu-clsp/ettin-encoder-17m", "jhu-clsp/ettin-decoder-17m"
+)
+model.config.decoder_start_token_id = model.decoder.config.bos_token_id
+model.config.pad_token_id = model.decoder.config.pad_token_id
+```
+
 ## ModernBertDecoderConfig
 
 [[autodoc]] ModernBertDecoderConfig
