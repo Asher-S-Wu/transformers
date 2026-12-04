@@ -64,6 +64,8 @@ Use [`~AutoImageProcessor.from_pretrained`] with the `backend` argument to selec
 
 For the closest match to a model's training preprocessing, use the backend specified in its docs or training code. If the training pipeline uses PIL and the model supports both backends, pass `backend="pil"`. Switching backends can change resized pixel values, and Pillow or torchvision updates can also change them. For reproducible preprocessing, keep the backend and image-library versions fixed.
 
+Center cropping can also shift the image by one pixel when it needs an odd number of padding pixels along an axis. The PIL backend puts the extra row above the image or the extra column to its left. The torchvision backend puts it below or to the right.
+
 > [!NOTE]
 > A small set of older models (Chameleon, Flava, Idefics3, SmolVLM) use Lanczos interpolation. Their default backend depends on your torchvision version. With torchvision > 0.27, Lanczos is supported natively and these models default to torchvision. Older torchvision version falls back to BICUBIC, so the default is PIL to preserve the original outputs. Pass `backend="torchvision"` explicitly to override the default.
 
