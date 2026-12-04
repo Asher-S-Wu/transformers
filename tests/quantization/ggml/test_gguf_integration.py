@@ -17,6 +17,7 @@ import math
 import tempfile
 import unittest
 import unittest.mock
+from pathlib import Path
 
 from transformers import (
     AutoConfig,
@@ -25,6 +26,8 @@ from transformers import (
     GenerationConfig,
     GgufConfig,
     Lfm2ForCausalLM,
+    MistralConfig,
+    MistralForCausalLM,
     Qwen3_5ForCausalLM,
     Qwen3_5MoeForCausalLM,
 )
@@ -64,6 +67,114 @@ class GgufDequantizeTest(unittest.TestCase):
                 theirs = reference(blocks.numpy().reshape(-1).copy(), GGMLQuantizationType(ggml_type))
                 # `equal_nan`: a random scale can be a NaN, and both sides must produce the same one
                 self.assertTrue(np.array_equal(ours, theirs.reshape(-1)[: ours.size], equal_nan=True))
+
+
+class MistralGgufTest(unittest.TestCase):
+    def test_architecture_dispatch(self):
+        from transformers.integrations.gguf import get_gguf_architecture
+
+        cases = [
+            ({"general.name": "Mistral-7B-v0.3"}, "mistral"),
+            ({"general.name": "mistral"}, "mistral"),
+            ({"general.name": "mistralai_mistral-7b-v0.1"}, "mistral"),
+            ({"general.name": "Llama-trained-on-Mistral", "llama.attention.sliding_window": 16}, "llama"),
+            ({"general.name": "MistralAI/Llama-2"}, "llama"),
+            ({"general.name": "Mistral-7B-distill", "general.base_model.0.name": "Llama-2"}, "llama"),
+            ({"general.base_model.0.name": "Mistral-7B-v0.1"}, "mistral"),
+            ({"general.name": "Mistral-7B", "llama.expert_count": 8}, "llama"),
+            ({"general.name": "Llama-2"}, "llama"),
+            ({"general.architecture": "llama4", "general.name": "Mistral"}, "llama4"),
+        ]
+        for metadata, expected in cases:
+            with self.subTest(metadata=metadata):
+                self.assertEqual(get_gguf_architecture({"general.architecture": "llama", **metadata}), expected)
+
+    def test_unsupported_rope_scaling(self):
+        from transformers.integrations.gguf import get_gguf_config
+
+        metadata = {
+            "general.architecture": "llama",
+            "general.name": "Mistral",
+            "llama.embedding_length": 32,
+            "llama.attention.head_count": 4,
+            "llama.rope.scaling.type": "longrope",
+        }
+        with self.assertRaisesRegex(ValueError, "longrope"):
+            get_gguf_config(metadata, ())
+
+    @require_gguf
+    def test_window_and_rotary_weights_roundtrip(self):
+        import gguf
+
+        config = MistralConfig(
+            vocab_size=32,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=1,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            sliding_window=3,
+            max_position_embeddings=32,
+            rope_parameters={"rope_type": "linear", "rope_theta": 10000.0, "factor": 2.0},
+        )
+        reference = MistralForCausalLM(config).eval()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mistral.gguf"
+            writer = gguf.GGUFWriter(path, "llama")
+            writer.add_name("Mistral")
+            writer.add_context_length(config.max_position_embeddings)
+            writer.add_embedding_length(config.hidden_size)
+            writer.add_feed_forward_length(config.intermediate_size)
+            writer.add_block_count(config.num_hidden_layers)
+            writer.add_head_count(config.num_attention_heads)
+            writer.add_head_count_kv(config.num_key_value_heads)
+            writer.add_layer_norm_rms_eps(config.rms_norm_eps)
+            writer.add_sliding_window(config.sliding_window)
+            writer.add_rope_scaling_type(gguf.RopeScalingType.LINEAR)
+            writer.add_rope_scaling_factor(2.0)
+            writer.add_token_list([str(i) for i in range(config.vocab_size)])
+            names = gguf.get_tensor_name_map(gguf.MODEL_ARCH.LLAMA, config.num_hidden_layers)
+            for name, weight in reference.state_dict().items():
+                gguf_name = names.get_name(name, try_suffixes=(".weight",))
+                if name.endswith(("q_proj.weight", "k_proj.weight")):
+                    heads = (
+                        config.num_attention_heads if name.endswith("q_proj.weight") else config.num_key_value_heads
+                    )
+                    weight = weight.reshape(heads, 2, -1, config.hidden_size).transpose(1, 2).reshape_as(weight)
+                writer.add_tensor(gguf_name, weight.contiguous().numpy())
+            writer.write_header_to_file()
+            writer.write_kv_data_to_file()
+            writer.write_tensors_to_file()
+            writer.close()
+
+            model, info = AutoModelForCausalLM.from_pretrained(
+                directory, gguf_file=path.name, device_map="cpu", output_loading_info=True
+            )
+            self.assertIsInstance(model, MistralForCausalLM)
+            self.assertEqual(model.config.sliding_window, config.sliding_window)
+            self.assertEqual(model.config.rope_parameters, config.rope_parameters)
+            self.assertFalse(info["missing_keys"] or info["unexpected_keys"] or info["mismatched_keys"])
+            ids = torch.tensor([[1, 7, 11, 3, 9, 23]])
+            with torch.no_grad():
+                torch.testing.assert_close(model(ids).logits, reference(ids).logits)
+
+    @require_torch_mps
+    @require_kernels
+    @slow
+    def test_v01_packed_generation(self):
+        repo = "TheBloke/Mistral-7B-v0.1-GGUF"
+        kwargs = {"gguf_file": "mistral-7b-v0.1.Q4_K_M.gguf", "revision": "d4ae605152c8de0d6570cf624c083fa57dd0d551"}
+        model, info = AutoModelForCausalLM.from_pretrained(repo, device_map="mps", output_loading_info=True, **kwargs)
+        tokenizer = AutoTokenizer.from_pretrained(repo, **kwargs)
+        self.assertIsInstance(model, MistralForCausalLM)
+        self.assertIsNone(model.config.sliding_window)
+        self.assertEqual(model.model.layers[0].self_attn.q_proj.weight.dtype, torch.uint8)
+        self.assertFalse(info["missing_keys"] or info["unexpected_keys"] or info["mismatched_keys"])
+        inputs = tokenizer("The capital of France is Paris. The capital of Germany is", return_tensors="pt").to(
+            model.device
+        )
+        output = model.generate(**inputs, max_new_tokens=1, do_sample=False)
+        self.assertEqual(output[0, -1].item(), 8430)  # ▁Berlin, from llama.cpp on the same file
 
 
 class GgufTokenizerTesterMixin:

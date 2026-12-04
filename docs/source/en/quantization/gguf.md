@@ -53,7 +53,9 @@ moe_model = AutoModelForCausalLM.from_pretrained(moe_model_id, gguf_file=moe_fil
 moe_tokenizer = AutoTokenizer.from_pretrained(moe_model_id, gguf_file=moe_filename)
 ```
 
-The packed path currently supports Qwen3.5 and Qwen3.5 MoE. Packed loads use float32 automatically because it's faster on MPS. If you set another `dtype`, the loader returns a warning. Other architectures go through the legacy loader.
+The packed path supports Mistral 7B, Qwen3.5, Qwen3.5 MoE, and LFM2. Packed loads use float32 automatically because it's faster on MPS. If you set another `dtype`, the loader returns a warning. Other architectures go through the legacy loader.
+
+Some older Mistral GGUFs omit the sliding window. They load with full attention. If you know the checkpoint's training window, pass `sliding_window` to `from_pretrained` (4096 for Mistral-7B-v0.1).
 
 ## Attention
 
@@ -87,7 +89,7 @@ You get a regular dense model in the `dtype` you passed.
 Architectures other than Qwen3.5 and Qwen3.5 MoE go through the legacy loader, which always dequantizes.
 
 > [!TIP]
-> The legacy loader supports Llama, Mistral, Qwen2, Qwen2Moe, Phi3, Bloom, Falcon, StableLM, GPT2, Starcoder2, and [more](https://github.com/huggingface/transformers/blob/main/src/transformers/integrations/ggml.py).
+> The legacy loader supports Llama, Qwen2, Qwen2Moe, Phi3, Bloom, Falcon, StableLM, GPT2, Starcoder2, and [more](https://github.com/huggingface/transformers/blob/main/src/transformers/integrations/ggml.py).
 
 ## Serve
 

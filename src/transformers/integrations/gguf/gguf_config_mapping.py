@@ -20,6 +20,53 @@ Everything the file states about the model's shape is set even where it matches 
 default, since those defaults are one checkpoint's values and would silently apply to another.
 """
 
+import re
+
+
+def get_gguf_architecture(metadata: dict) -> str:
+    """Resolve the model family when llama.cpp writes a dense Mistral 7B checkpoint as llama."""
+    architecture = metadata["general.architecture"]
+    if architecture == "llama" and not metadata.get("llama.expert_count"):
+        name = (
+            metadata.get("general.base_model.0.name")
+            or metadata.get("general.basename")
+            or metadata.get("general.name", "")
+        )
+        if re.match(r"(?:mistralai[_-])?mistral(?:$|[-_ ]7b(?:$|[-_. ]))", name.rsplit("/", 1)[-1], re.IGNORECASE):
+            return "mistral"
+    return architecture
+
+
+def _mistral_config(metadata: dict, tensor_names: tuple[str, ...]) -> dict:
+    key = lambda name: metadata[f"llama.{name}"]  # noqa: E731
+    hidden_size, num_heads = key("embedding_length"), key("attention.head_count")
+    rope = {"rope_type": "default", "rope_theta": metadata.get("llama.rope.freq_base", 10000.0)}
+    scaling = metadata.get("llama.rope.scaling.type", "linear")
+    factor = metadata.get("llama.rope.scaling.factor", metadata.get("llama.rope.scale_linear", 1.0))
+    if scaling == "linear" and factor not in (0.0, 1.0):
+        rope.update(rope_type="linear", factor=factor)
+    elif scaling not in ("none", "linear"):
+        raise ValueError(f"Unsupported Mistral GGUF RoPE scaling type: {scaling!r}.")
+    return {
+        "model_type": "mistral",
+        "architectures": ["MistralForCausalLM"],
+        "vocab_size": metadata["tokenizer.ggml.tokens"],
+        "hidden_size": hidden_size,
+        "intermediate_size": key("feed_forward_length"),
+        "num_hidden_layers": key("block_count"),
+        "num_attention_heads": num_heads,
+        "num_key_value_heads": metadata.get("llama.attention.head_count_kv", num_heads),
+        "head_dim": metadata.get("llama.attention.key_length", hidden_size // num_heads),
+        "rms_norm_eps": key("attention.layer_norm_rms_epsilon"),
+        "max_position_embeddings": key("context_length"),
+        "sliding_window": metadata.get("llama.attention.sliding_window") or None,
+        "rope_parameters": rope,
+        "tie_word_embeddings": "output.weight" not in tensor_names,
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+
 
 def _qwen35_config(metadata: dict, tensor_names: tuple[str, ...], prefix: str = "qwen35") -> dict:
     """Qwen3.5: hybrid GatedDeltaNet + full attention, with an mrope and an MTP block."""
@@ -121,6 +168,7 @@ GGUF_CONFIG_ARCHS = {
     "qwen35": _qwen35_config,
     "qwen35moe": _qwen35moe_config,
     "lfm2": _lfm2_config,
+    "mistral": _mistral_config,
 }
 
 
@@ -129,7 +177,7 @@ def get_gguf_config(metadata: dict, tensor_names: tuple[str, ...]) -> dict:
 
     Raises for an architecture with no entry above; callers with a fallback check `GGUF_CONFIG_ARCHS`.
     """
-    architecture = metadata["general.architecture"]
+    architecture = get_gguf_architecture(metadata)
     if architecture not in GGUF_CONFIG_ARCHS:
         raise ValueError(
             f"Cannot rebuild a config from a GGUF file of architecture {architecture!r}. "

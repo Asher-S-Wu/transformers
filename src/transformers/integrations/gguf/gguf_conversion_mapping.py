@@ -46,6 +46,21 @@ DENSE_DECODER_RENAMINGS = [
 ]
 
 
+def _mistral(config) -> list[WeightTransform]:
+    norms = [
+        WeightRenaming(r"^output_norm\.", "model.norm."),
+        WeightRenaming(r"\.attn_norm\.", ".input_layernorm."),
+        WeightRenaming(r"\.ffn_norm\.", ".post_attention_layernorm."),
+    ]
+    # GGUF interleaves each rotary pair. Transformers keeps the two halves of each head together.
+    rotary = []
+    for projection, heads in [("q_proj", config.num_attention_heads), ("k_proj", config.num_key_value_heads)]:
+        rows = torch.arange(heads * config.head_dim, device="cpu").reshape(heads, -1, 2).transpose(1, 2).reshape(-1)
+        name = f"self_attn.{projection}.weight"
+        rotary.append(WeightConverter(name, name, [PermuteRows(rows)]))
+    return DENSE_DECODER_RENAMINGS + norms + rotary
+
+
 def _qwen35(config) -> list[WeightTransform]:
     """Qwen3.5: hybrid GatedDeltaNet linear attention + full attention every fourth layer.
 
@@ -238,6 +253,7 @@ GGUF_ARCHS = {
     "qwen35": _qwen35,
     "qwen35moe": _qwen35moe,
     "lfm2": _lfm2,
+    "mistral": _mistral,
 }
 
 

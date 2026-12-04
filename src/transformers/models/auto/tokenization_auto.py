@@ -794,11 +794,16 @@ class AutoTokenizer:
 
         if gguf_file:
             # Same split as `PreTrainedConfig.from_pretrained`: fast reader where covered, else legacy.
-            from ...integrations.gguf import GGUF_CONFIG_ARCHS, get_gguf_config, read_gguf_metadata
+            from ...integrations.gguf import (
+                GGUF_CONFIG_ARCHS,
+                get_gguf_architecture,
+                get_gguf_config,
+                read_gguf_metadata,
+            )
 
             gguf_path = cached_file(pretrained_model_name_or_path, gguf_file, **kwargs)
             metadata, tensor_names = read_gguf_metadata(gguf_path)
-            if metadata["general.architecture"] in GGUF_CONFIG_ARCHS:
+            if get_gguf_architecture(metadata) in GGUF_CONFIG_ARCHS:
                 config_dict = get_gguf_config(metadata, tensor_names)
             else:
                 from ...modeling_gguf_pytorch_utils import load_gguf_checkpoint
