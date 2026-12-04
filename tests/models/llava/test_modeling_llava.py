@@ -20,11 +20,13 @@ import pytest
 from parameterized import parameterized
 
 from transformers import (
+    AutoModelForSequenceClassification,
     AutoProcessor,
     AutoTokenizer,
     BitsAndBytesConfig,
     LlavaConfig,
     LlavaForConditionalGeneration,
+    LlavaForSequenceClassification,
     LlavaModel,
     is_torch_available,
 )
@@ -180,6 +182,7 @@ class LlavaForConditionalGenerationModelTest(
         (
             LlavaModel,
             LlavaForConditionalGeneration,
+            LlavaForSequenceClassification,
         )
         if is_torch_available()
         else ()
@@ -204,6 +207,18 @@ class LlavaForConditionalGenerationModelTest(
 
     def test_config(self):
         self.config_tester.run_common_tests()
+
+    def test_multimodal_sequence_classification(self):
+        config, inputs = self.model_tester.prepare_config_and_inputs_for_common()
+        config.num_labels = 3
+        model = AutoModelForSequenceClassification.from_config(config).to(torch_device)
+        labels = torch.arange(self.model_tester.batch_size, device=torch_device) % config.num_labels
+
+        output = model(**inputs, labels=labels)
+        self.assertEqual(output.logits.shape, (len(labels), config.num_labels))
+        torch.testing.assert_close(output.loss, torch.nn.functional.cross_entropy(output.logits, labels))
+        output.loss.backward()
+        self.assertGreater(model.model.multi_modal_projector.linear_1.weight.grad.abs().sum().item(), 0)
 
     def test_mismatching_num_image_tokens(self):
         """
