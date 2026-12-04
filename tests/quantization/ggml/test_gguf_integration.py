@@ -492,6 +492,27 @@ class Qwen35MoeLargeGgufModelTest(GgufModelIntegrationTesterMixin, unittest.Test
 
 @require_torch_accelerator
 @slow
+class Gemma3nGgufModelTest(unittest.TestCase):
+    def test_e2b_quantized_text_generation(self):
+        repo = "unsloth/gemma-3n-E2B-it-GGUF"
+        filename = "gemma-3n-E2B-it-Q4_K_M.gguf"
+        tokenizer = AutoTokenizer.from_pretrained(repo, gguf_file=filename)
+        model, loading_info = AutoModelForCausalLM.from_pretrained(
+            repo, gguf_file=filename, device_map=torch_device, dtype=torch.bfloat16, output_loading_info=True
+        )
+        self.assertEqual(loading_info["missing_keys"], set())
+        self.assertEqual(loading_info["unexpected_keys"], set())
+        self.assertEqual(loading_info["mismatched_keys"], set())
+
+        inputs = tokenizer("The capital of France is Paris. The capital of Germany is", return_tensors="pt").to(
+            model.device
+        )
+        generated = model.generate(**inputs, max_new_tokens=1, do_sample=False)
+        self.assertEqual(tokenizer.decode(generated[0, -1:]), " Berlin")
+
+
+@require_torch_accelerator
+@slow
 class Lfm2GgufModelTest(GgufModelIntegrationTesterMixin, unittest.TestCase):
     gguf_repo = "LiquidAI/LFM2.5-230M-GGUF"
     gguf_file = "LFM2.5-230M-BF16.gguf"

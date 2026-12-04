@@ -53,7 +53,7 @@ moe_model = AutoModelForCausalLM.from_pretrained(moe_model_id, gguf_file=moe_fil
 moe_tokenizer = AutoTokenizer.from_pretrained(moe_model_id, gguf_file=moe_filename)
 ```
 
-The packed path currently supports Qwen3.5 and Qwen3.5 MoE. Packed loads use float32 automatically because it's faster on MPS. If you set another `dtype`, the loader returns a warning. Other architectures go through the legacy loader.
+The packed path supports Qwen3.5, Qwen3.5 MoE, LFM2, and the Gemma 3n text backbone. Packed loads use float32 automatically because it's faster on MPS. If you set another `dtype`, the loader returns a warning. Other architectures go through the legacy loader.
 
 ## Attention
 

@@ -20,6 +20,8 @@ Everything the file states about the model's shape is set even where it matches 
 default, since those defaults are one checkpoint's values and would silently apply to another.
 """
 
+from statistics import NormalDist
+
 
 def _qwen35_config(metadata: dict, tensor_names: tuple[str, ...], prefix: str = "qwen35") -> dict:
     """Qwen3.5: hybrid GatedDeltaNet + full attention, with an mrope and an MTP block."""
@@ -84,6 +86,46 @@ def _qwen35moe_config(metadata: dict, tensor_names: tuple[str, ...]) -> dict:
     }
 
 
+def _gemma3n_config(metadata: dict, tensor_names: tuple[str, ...]) -> dict:
+    """GGUF stores Gemma 3n's text backbone; its vision and audio encoders are separate."""
+    key = lambda name: metadata[f"gemma3n.{name}"]  # noqa: E731
+    return {
+        "model_type": "gemma3n_text",
+        "architectures": ["Gemma3nForCausalLM"],
+        "max_position_embeddings": key("context_length"),
+        "hidden_size": key("embedding_length"),
+        "num_hidden_layers": key("block_count"),
+        "intermediate_size": key("feed_forward_length"),
+        "num_attention_heads": key("attention.head_count"),
+        "num_key_value_heads": key("attention.head_count_kv"),
+        "head_dim": key("attention.key_length"),
+        "rms_norm_eps": key("attention.layer_norm_rms_epsilon"),
+        "num_kv_shared_layers": key("attention.shared_kv_layers"),
+        "sliding_window": key("attention.sliding_window"),
+        "layer_types": [
+            "sliding_attention" if local else "full_attention" for local in key("attention.sliding_window_pattern")
+        ],
+        "rope_parameters": {
+            "full_attention": {"rope_type": "default", "rope_theta": key("rope.freq_base")},
+            "sliding_attention": {
+                "rope_type": "default",
+                "rope_theta": metadata.get("gemma3n.rope.freq_base_swa", 10000.0),
+            },
+        },
+        "activation_sparsity_pattern": [NormalDist().cdf(z) for z in key("activation_sparsity_scale")],
+        "altup_num_inputs": key("altup.num_inputs"),
+        "altup_active_idx": key("altup.active_idx"),
+        "hidden_size_per_layer_input": key("embedding_length_per_layer_input"),
+        "final_logit_softcapping": metadata.get("gemma3n.final_logit_softcapping", 30.0),
+        "vocab_size": metadata["tokenizer.ggml.tokens"],
+        "vocab_size_per_layer_input": metadata["tokenizer.ggml.tokens"],
+        "tie_word_embeddings": "output.weight" not in tensor_names,
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+
+
 def _lfm2_config(metadata: dict, tensor_names: tuple[str, ...]) -> dict:
     """LFM2: short convolutions, with full attention on some layers."""
     key = lambda name: metadata[f"lfm2.{name}"]  # noqa: E731
@@ -118,6 +160,7 @@ def _lfm2_config(metadata: dict, tensor_names: tuple[str, ...]) -> dict:
 
 
 GGUF_CONFIG_ARCHS = {
+    "gemma3n": _gemma3n_config,
     "qwen35": _qwen35_config,
     "qwen35moe": _qwen35moe_config,
     "lfm2": _lfm2_config,

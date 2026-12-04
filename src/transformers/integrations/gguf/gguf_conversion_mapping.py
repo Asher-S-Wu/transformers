@@ -201,6 +201,43 @@ def _qwen35moe(config) -> list[WeightTransform]:
     return _qwen35(config) + routed + [fuse_gate_up, restore_gate]
 
 
+def _gemma3n(config) -> list[WeightTransform]:
+    renamings = [
+        WeightRenaming(r"^output_norm\.", "model.norm."),
+        WeightRenaming(r"^per_layer_token_embd\.", "model.embed_tokens_per_layer."),
+        WeightRenaming(r"^per_layer_model_proj\.", "model.per_layer_model_projection."),
+        WeightRenaming(r"^per_layer_proj_norm\.", "model.per_layer_projection_norm."),
+        WeightRenaming(r"\.attn_norm\.", ".input_layernorm."),
+        WeightRenaming(r"\.post_attention_norm\.", ".post_attention_layernorm."),
+        WeightRenaming(r"\.ffn_norm\.", ".pre_feedforward_layernorm."),
+        WeightRenaming(r"\.post_ffw_norm\.", ".post_feedforward_layernorm."),
+        WeightRenaming(r"\.attn_q_norm\.", ".self_attn.q_norm."),
+        WeightRenaming(r"\.attn_k_norm\.", ".self_attn.k_norm."),
+        WeightRenaming(r"\.altup_correct_coef\.", ".altup.correction_coefs."),
+        WeightRenaming(r"\.altup_correct_scale\.weight", ".altup.correct_output_scale"),
+        WeightRenaming(r"\.altup_predict_coef\.", ".altup.prediction_coefs."),
+        WeightRenaming(r"\.altup_router\.", ".altup.modality_router."),
+        WeightRenaming(r"\.altup_router_norm\.", ".altup.router_norm."),
+        WeightRenaming(r"\.laurel_l\.", ".laurel.linear_left."),
+        WeightRenaming(r"\.laurel_r\.", ".laurel.linear_right."),
+        WeightRenaming(r"\.laurel_post_norm\.", ".laurel.post_laurel_norm."),
+        WeightRenaming(r"\.inp_gate\.", ".per_layer_input_gate."),
+        WeightRenaming(r"\.proj\.", ".per_layer_projection."),
+        WeightRenaming(r"\.post_norm\.", ".post_per_layer_input_norm."),
+    ]
+    # llama.cpp stacks each AltUp ModuleList into one [num_inputs - 1, hidden, hidden] tensor.
+    projections = [
+        WeightConverter(
+            source, [f"model.{target}.{i}.weight" for i in range(config.altup_num_inputs - 1)], [Unstack()]
+        )
+        for source, target in [
+            ("altup_proj.weight", "altup_projections"),
+            ("altup_unembd_proj.weight", "altup_unembed_projections"),
+        ]
+    ]
+    return DENSE_DECODER_RENAMINGS + renamings + projections
+
+
 def _lfm2(config) -> list[WeightTransform]:
     """LFM2: short-convolution blocks, with full attention on some layers.
 
@@ -235,10 +272,16 @@ def _lfm2(config) -> list[WeightTransform]:
 
 # gguf `general.architecture` -> builder taking the model config
 GGUF_ARCHS = {
+    "gemma3n": _gemma3n,
     "qwen35": _qwen35,
     "qwen35moe": _qwen35moe,
     "lfm2": _lfm2,
 }
+
+
+class Unstack(ConversionOps):
+    def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
+        return dict(zip(target_patterns, _single_tensor(input_dict).unbind(0), strict=True))
 
 
 class SubtractOne(ConversionOps):
@@ -409,11 +452,13 @@ class Cast(ConversionOps):
         full_layer_name: str | None = None,
         **kwargs,
     ) -> dict[str, torch.Tensor]:
-        tensor = _single_tensor(input_dict)
-        name = full_layer_name if full_layer_name is not None else target_patterns[0]
-        if tensor.dtype in (torch.uint8, self.dtype):
-            return {name: tensor}
-        return {name: tensor.to(self.dtype)}
+        if len(input_dict) == 1:
+            name = full_layer_name if full_layer_name is not None else target_patterns[0]
+            input_dict = {name: _single_tensor(input_dict)}
+        return {
+            name: tensor if tensor.dtype == torch.uint8 else tensor.to(self.dtype)
+            for name, tensor in input_dict.items()
+        }
 
 
 class ConcatenateRows(Concatenate):

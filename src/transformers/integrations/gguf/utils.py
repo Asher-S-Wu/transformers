@@ -242,6 +242,17 @@ class GgufEmbedding(nn.Module):
         return f"{self.num_embeddings}, {self.embedding_dim}, ggml_type={self.ggml_type}"
 
 
+class GgufScaledEmbedding(GgufEmbedding):
+    """Keep Gemma 3n's scaling after the packed rows have been unpacked."""
+
+    def __init__(self, module, ggml_type, dtype):
+        super().__init__(module.num_embeddings, module.embedding_dim, ggml_type, dtype)
+        self.scale = torch.tensor(module.scalar_embed_scale, device="cpu", dtype=self.compute_dtype).item()
+
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        return super().forward(input_ids) * self.scale
+
+
 def replace_with_gguf_modules(model, plan: dict[str, int], kernel, dtype=None) -> dict[str, nn.Module]:
     """Replace every module named in `plan` with one that holds GGUF blocks; return `{param_name: module}`."""
     # update plan for tied weights
@@ -278,6 +289,12 @@ def replace_with_gguf_modules(model, plan: dict[str, int], kernel, dtype=None) -
             new_module = GgufLinear(module.in_features, module.out_features, ggml_type, module.bias is not None)
         elif type(module) is nn.Embedding:
             new_module = GgufEmbedding(module.num_embeddings, module.embedding_dim, ggml_type, dtype)
+        elif isinstance(module, nn.Embedding):
+            from ...models.gemma3n.modeling_gemma3n import Gemma3nTextScaledWordEmbedding
+
+            if not isinstance(module, Gemma3nTextScaledWordEmbedding):
+                continue
+            new_module = GgufScaledEmbedding(module, ggml_type, dtype)
         else:
             continue
         model.set_submodule(module_name, new_module)
